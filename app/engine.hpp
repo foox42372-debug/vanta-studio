@@ -136,8 +136,8 @@ public:
         for (const char *name : {"win-capture", "win-wasapi", "win-dshow", "image-source", "obs-ffmpeg", "obs-x264",
                                  "obs-outputs", "rtmp-services", "obs-filters", "obs-transitions"}) {
             obs_module_t *m = nullptr;
-            QByteArray dll = QByteArray("../../obs-plugins/64bit/") + name + ".dll";
-            QByteArray data = QByteArray("../../data/obs-plugins/") + name;
+            QByteArray dll = QByteArray("../../core/") + name + "/" + name + ".dll";
+            QByteArray data = QByteArray("../../core/") + name + "/data";
             if (obs_open_module(&m, dll, data) != MODULE_SUCCESS || !obs_init_module(m)) failed << name;
         }
         obs_post_load_modules();

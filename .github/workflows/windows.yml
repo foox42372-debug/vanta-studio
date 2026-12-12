@@ -25,6 +25,8 @@ jobs:
           git clone --depth 1 -b $env:OBS_VERSION https://github.com/obsproject/obs-studio obs-src
           gh release download $env:OBS_VERSION -R obsproject/obs-studio -p "OBS-Studio-$($env:OBS_VERSION)-Windows-x64.zip" -O obs.zip
           Expand-Archive obs.zip obs-bin
+          Get-ChildItem obs-bin, obs-bin\core, obs-bin\core\win-capture -Name
+          Get-ChildItem obs-bin -Recurse -Include win-capture.dll,obs-ffmpeg-mux.exe,en-US.ini | Select-Object -First 8 -ExpandProperty FullName
       - name: obs.lib aus obs.dll erzeugen
         shell: pwsh
         run: |
@@ -43,7 +45,7 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory dist | Out-Null
-          Copy-Item obs-bin\bin, obs-bin\data, obs-bin\obs-plugins dist -Recurse
+          Copy-Item obs-bin\bin, obs-bin\data, obs-bin\core dist -Recurse
           # OBS-Oberflaeche und deren Qt entfernen, eigenes Qt folgt ueber windeployqt
           Remove-Item dist\bin\64bit\obs64.exe, dist\bin\64bit\Qt6*.dll
           Get-ChildItem dist\bin\64bit -Directory | Where-Object Name -in platforms,styles,imageformats,iconengines,tls,networkinformation,generic | Remove-Item -Recurse
