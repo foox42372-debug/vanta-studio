@@ -1,6 +1,7 @@
 // VANTA STUDIO - Oberflaeche (Qt 6)
 #include <QtWidgets>
 #include "engine.hpp"
+#include <util/platform.h>
 
 // ---- Live-Vorschau direkt aus libobs ----
 class Preview : public QWidget {
@@ -126,6 +127,28 @@ static void editProperties(QWidget *parent, obs_source_t *src)
     obs_properties_destroy(props);
 }
 
+// Schlichte Liniensymbole fuer die Navigation (selbst gezeichnet).
+static QIcon navIcon(int kind)
+{
+    QPixmap pm(40, 40);
+    pm.fill(Qt::transparent);
+    QPainter p(&pm);
+    p.setRenderHint(QPainter::Antialiasing);
+    p.setPen(QPen(QColor("#b7a6ff"), 3, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    switch (kind) {
+    case 0: for (int x : {7, 23}) for (int y : {7, 23}) p.drawRoundedRect(x, y, 10, 10, 2, 2); break;
+    case 1: p.drawEllipse(6, 6, 28, 28); p.setBrush(QColor("#b7a6ff")); p.drawEllipse(15, 15, 10, 10); break;
+    case 2: p.drawRect(6, 13, 22, 19); p.drawPolyline(QPolygon({{12, 8}, {34, 8}, {34, 26}})); break;
+    case 3: p.drawRect(6, 9, 28, 22); p.drawLine(14, 20, 26, 20); p.drawLine(20, 14, 20, 26); break;
+    case 4: for (int i = 0; i < 4; ++i) p.drawLine(9 + i * 7, 20 - (i % 2 ? 12 : 6), 9 + i * 7, 20 + (i % 2 ? 12 : 6)); break;
+    case 5: p.drawEllipse(8, 8, 24, 24); p.setBrush(QColor("#e0556b")); p.setPen(Qt::NoPen); p.drawEllipse(13, 13, 14, 14); break;
+    case 6: p.drawArc(6, 6, 28, 28, -45 * 16, 90 * 16); p.drawArc(6, 6, 28, 28, 135 * 16, 90 * 16); p.drawEllipse(17, 17, 6, 6); break;
+    case 7: p.drawPolyline(QPolygon({{6, 30}, {15, 18}, {23, 24}, {34, 9}})); break;
+    default: p.drawEllipse(13, 13, 14, 14); for (int a = 0; a < 8; ++a) { p.save(); p.translate(20, 20); p.rotate(a * 45); p.drawLine(0, -12, 0, -16); p.restore(); }
+    }
+    return QIcon(pm);
+}
+
 class MainWindow : public QMainWindow {
 public:
     Engine &e;
@@ -141,17 +164,18 @@ public:
         auto *top = new QHBoxLayout;
         nav = new QListWidget;
         nav->setObjectName("nav");
-        nav->setFixedWidth(150);
-        nav->addItems({"Dashboard", "Szenen", "Quellen", "Audio Mixer", "Streaming", "Aufnahmen", "Einstellungen"});
+        nav->setFixedWidth(160);
+        nav->setIconSize(QSize(20, 20));
+        const char *titles[] = {"Dashboard", "Live-Studio", "Szenen", "Quellen", "Audio",
+                                "Aufnahme", "Streaming", "Statistiken", "Einstellungen"};
+        for (int i = 0; i < 9; ++i) new QListWidgetItem(navIcon(i), titles[i], nav);
         pages = new QStackedWidget;
         pages->setFixedWidth(330);
-        pages->addWidget(dashboardPage());
-        pages->addWidget(scenesPage());
-        pages->addWidget(sourcesPage());
-        pages->addWidget(audioPage());
-        pages->addWidget(streamPage());
-        pages->addWidget(recordPage());
-        pages->addWidget(settingsPage());
+        e.fade = cfg.value("transition/fade", true).toBool();
+        e.fadeMs = cfg.value("transition/ms", 300).toInt();
+        for (QWidget *p : {dashboardPage(), livePage(), scenesPage(), sourcesPage(), audioPage(), recordPage(),
+                           streamPage(), statsPage(), settingsPage()})
+            pages->addWidget(p);
         auto *middle = new QVBoxLayout;
         sceneLabel = new QLabel;
         sceneLabel->setObjectName("title");
@@ -183,6 +207,18 @@ public:
         setCentralWidget(central);
         connect(nav, &QListWidget::currentRowChanged, pages, &QStackedWidget::setCurrentIndex);
         nav->setCurrentRow(0);
+        connect(nav, &QListWidget::currentRowChanged, this, [this] {
+            auto *effect = new QGraphicsOpacityEffect;
+            QWidget *page = pages->currentWidget();
+            page->setGraphicsEffect(effect);
+            auto *anim = new QPropertyAnimation(effect, "opacity", effect);
+            anim->setDuration(150);
+            anim->setStartValue(0.0);
+            anim->setEndValue(1.0);
+            connect(anim, &QPropertyAnimation::finished, page, [page] { page->setGraphicsEffect(nullptr); });
+            anim->start();
+        });
+        registerHotkeys();
 
         auto *meterTimer = new QTimer(this);
         connect(meterTimer, &QTimer::timeout, this, [this] {
@@ -201,6 +237,12 @@ public:
         updateStatus();
     }
 
+    ~MainWindow() override
+    {
+        unregisterHotkeys();
+        os_cpu_usage_info_destroy(cpu);
+    }
+
     void shutdown()
     {
         preview->destroy();
@@ -209,6 +251,15 @@ public:
     }
 
 protected:
+    bool nativeEvent(const QByteArray &type, void *message, qintptr *result) override
+    {
+        MSG *msg = static_cast<MSG *>(message);
+        if (msg->message == WM_HOTKEY) {
+            runHotkey(int(msg->wParam));
+            return true;
+        }
+        return QMainWindow::nativeEvent(type, message, result);
+    }
     void closeEvent(QCloseEvent *ev) override
     {
         if (!quiet && (e.streaming() || e.isRecording()) &&
@@ -223,7 +274,10 @@ private:
     QListWidget *nav, *sceneList, *sourceList;
     QStackedWidget *pages;
     Preview *preview;
-    QLabel *sceneLabel, *status, *space;
+    QLabel *sceneLabel, *status, *space, *stats;
+    QVBoxLayout *liveScenes;
+    os_cpu_usage_info_t *cpu = nullptr;
+    uint64_t lastBytes = 0;
     QVBoxLayout *mixerLayout;
     std::vector<QProgressBar *> meters;
     QPushButton *startStream, *stopStream, *startRec, *stopRec, *applyVideo;
@@ -265,6 +319,105 @@ private:
         return w;
     }
 
+    QWidget *livePage()
+    {
+        QWidget *w;
+        auto *l = page(w, "Live-Studio");
+        l->addWidget(new QLabel("Szene wechseln"));
+        liveScenes = new QVBoxLayout;
+        l->addLayout(liveScenes);
+        l->addWidget(new QLabel("Uebergang"));
+        auto *kind = new QComboBox;
+        kind->addItems({"Schnitt", "Ueberblenden"});
+        kind->setCurrentIndex(e.fade ? 1 : 0);
+        auto *ms = new QSpinBox;
+        ms->setRange(50, 3000);
+        ms->setSuffix(" ms");
+        ms->setValue(e.fadeMs);
+        connect(kind, &QComboBox::activated, this, [this](int i) { e.fade = i == 1; cfg.setValue("transition/fade", e.fade); });
+        connect(ms, &QSpinBox::valueChanged, this, [this](int v) { e.fadeMs = v; cfg.setValue("transition/ms", v); });
+        l->addWidget(kind);
+        l->addWidget(ms);
+        l->addStretch();
+        return w;
+    }
+
+    QWidget *statsPage()
+    {
+        QWidget *w;
+        auto *l = page(w, "Statistiken");
+        stats = new QLabel;
+        stats->setWordWrap(true);
+        l->addWidget(stats);
+        l->addStretch();
+        cpu = os_cpu_usage_info_start();
+        return w;
+    }
+
+    void updateStats()
+    {
+        uint64_t bytes = 0;
+        QStringList lines;
+        for (auto &t : e.streams) bytes += obs_output_get_total_bytes(t.output);
+        double kbit = bytes >= lastBytes ? (bytes - lastBytes) * 8.0 / 1000.0 : 0.0; // Takt: 1 s
+        lastBytes = bytes;
+        lines << QString("CPU-Last VANTA: %1 %").arg(os_cpu_usage_info_query(cpu), 0, 'f', 1);
+        if (e.videoOk) {
+            lines << QString("Bilder pro Sekunde: %1").arg(obs_get_active_fps(), 0, 'f', 1)
+                  << QString("Renderzeit je Bild: %1 ms").arg(obs_get_average_frame_time_ns() / 1e6, 0, 'f', 2)
+                  << QString("Verspaetete Bilder: %1 von %2").arg(obs_get_lagged_frames()).arg(obs_get_total_frames())
+                  << QString("Vom Encoder ausgelassen: %1").arg(video_output_get_skipped_frames(obs_get_video()));
+        }
+        lines << QString("Upload gesamt: %1 kbit/s").arg(kbit, 0, 'f', 0);
+        stats->setText(lines.join("\n\n"));
+    }
+
+    // ---- Globale Hotkeys (wirken auch, wenn ein Spiel im Vordergrund ist) ----
+    static constexpr int HOTKEYS = 4;
+    static const char *hotkeyName(int i)
+    {
+        static const char *n[HOTKEYS] = {"Stream starten/stoppen", "Aufnahme starten/stoppen",
+                                         "Mikrofone stumm/an", "Naechste Szene"};
+        return n[i];
+    }
+    void unregisterHotkeys()
+    {
+        for (int i = 0; i < HOTKEYS; ++i) UnregisterHotKey(HWND(winId()), i);
+    }
+    void registerHotkeys()
+    {
+        unregisterHotkeys();
+        QStringList failed;
+        for (int i = 0; i < HOTKEYS; ++i) {
+            int code = cfg.value(QString("hotkey/%1").arg(i), 0).toInt(); // 0 = aus, 1..12 = Strg+F1..F12
+            if (code >= 1 && code <= 12 &&
+                !RegisterHotKey(HWND(winId()), i, MOD_CONTROL | MOD_NOREPEAT, VK_F1 + code - 1))
+                failed << QString("Strg+F%1 (%2)").arg(code).arg(hotkeyName(i));
+        }
+        if (!failed.isEmpty() && !quiet)
+            QMessageBox::warning(this, "Hotkeys", "Schon von einem anderen Programm belegt:\n" + failed.join('\n'));
+    }
+    void runHotkey(int id)
+    {
+        if (id == 0) {
+            if (e.streaming()) e.stopStreams();
+            else beginStream();
+        } else if (id == 1) {
+            if (e.isRecording()) e.stopRecording();
+            else beginRecording();
+        } else if (id == 2) {
+            bool anyLive = false;
+            for (auto &a : e.audio)
+                if (QByteArray(obs_source_get_id(a->source)) == "wasapi_input_capture") anyLive |= !obs_source_muted(a->source);
+            for (auto &a : e.audio)
+                if (QByteArray(obs_source_get_id(a->source)) == "wasapi_input_capture") obs_source_set_muted(a->source, anyLive);
+            refreshMixer();
+        } else if (id == 3 && !e.scenes.empty()) {
+            e.select((e.current + 1) % int(e.scenes.size()));
+            refreshAll();
+        }
+    }
+
     QWidget *scenesPage()
     {
         QWidget *w;
@@ -274,6 +427,8 @@ private:
         connect(sceneList, &QListWidget::currentRowChanged, this, [this](int i) {
             e.select(i);
             refreshSources();
+            for (int k = 0; k < liveScenes->count(); ++k)
+                if (auto *b = qobject_cast<QPushButton *>(liveScenes->itemAt(k)->widget())) b->setChecked(k == i);
         });
         l->addWidget(button("Neue Szene", [this] {
             QString n = ask(this, "Neue Szene");
@@ -539,6 +694,19 @@ private:
             QMessageBox::information(this, "VANTA STUDIO", "Gespeichert. Bitte VANTA STUDIO neu starten.");
         });
         l->addWidget(applyVideo);
+        l->addWidget(new QLabel("Globale Hotkeys"));
+        for (int i = 0; i < HOTKEYS; ++i) {
+            auto *box = new QComboBox;
+            box->addItem("Aus");
+            for (int f = 1; f <= 12; ++f) box->addItem(QString("Strg+F%1").arg(f));
+            box->setCurrentIndex(cfg.value(QString("hotkey/%1").arg(i), 0).toInt());
+            connect(box, &QComboBox::activated, this, [this, i](int code) {
+                cfg.setValue(QString("hotkey/%1").arg(i), code);
+                registerHotkeys();
+            });
+            l->addWidget(new QLabel(hotkeyName(i)));
+            l->addWidget(box);
+        }
         l->addWidget(button("Log-Ordner oeffnen", [this] {
             QDesktopServices::openUrl(QUrl::fromLocalFile(e.configDir));
         }));
@@ -557,6 +725,16 @@ private:
         sceneList->setCurrentRow(e.current);
         refreshSources();
         refreshMixer();
+        while (QLayoutItem *item = liveScenes->takeAt(0)) {
+            if (item->widget()) item->widget()->deleteLater();
+            delete item;
+        }
+        for (int i = 0; i < int(e.scenes.size()); ++i) {
+            auto *b = button(e.sceneName(i), [this, i] { sceneList->setCurrentRow(i); refreshAll(); });
+            b->setCheckable(true);
+            b->setChecked(i == e.current);
+            liveScenes->addWidget(b);
+        }
     }
 
     void refreshSources()
@@ -634,6 +812,7 @@ private:
 
     void updateStatus()
     {
+        updateStats();
         QStringList lines;
         lines << (e.videoOk ? "Video: bereit" : "Video: nicht verfuegbar");
         for (auto &t : e.streams) {
@@ -666,7 +845,7 @@ QListWidget::item { padding:8px; border-radius:4px; }
 QListWidget::item:selected, QMenu::item:selected { background:#3b2d63; }
 QPushButton { background:#24242c; border:1px solid #32323d; border-radius:6px; padding:8px 12px; }
 QPushButton:hover { border-color:#7c5cff; }
-QPushButton:checked { background:#7a2638; }
+QPushButton:checked { background:#3b2d63; border-color:#7c5cff; }
 QPushButton#primary { background:#6a48e8; font-weight:600; }
 QPushButton:disabled, QPushButton#primary:disabled { background:#1a1a20; color:#666; }
 QLabel#title { font-size:17px; font-weight:600; }
@@ -687,6 +866,8 @@ int main(int argc, char **argv)
     QApplication app(argc, argv);
     app.setApplicationName("VANTA STUDIO");
     app.setStyleSheet(STYLE);
+    app.setWindowIcon(QIcon(":/logo.png"));
+    app.setApplicationVersion(VANTA_VERSION);
     const bool selftest = app.arguments().contains("--selftest");
     const QString dir = selftest ? QDir::tempPath() + "/vanta-selftest"
                                  : QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
@@ -708,6 +889,12 @@ int main(int argc, char **argv)
         return code;
     };
 
+    QSplashScreen splash(QPixmap(":/logo.png").scaled(280, 280, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+    if (!selftest) {
+        splash.show();
+        splash.showMessage("VANTA STUDIO " VANTA_VERSION " wird geladen ...", Qt::AlignBottom | Qt::AlignHCenter, QColor("#e8e8ee"));
+        app.processEvents();
+    }
     Engine engine;
     if (!engine.start(dir)) {
         report << "FEHLER: " + engine.lastError;
@@ -727,6 +914,7 @@ int main(int argc, char **argv)
     window.quiet = selftest;
     if (!selftest) {
         window.show();
+        splash.finish(&window);
         if (!engine.videoOk) QMessageBox::critical(&window, "VANTA STUDIO", engine.lastError);
         if (!failed.isEmpty())
             QMessageBox::warning(&window, "VANTA STUDIO", "Nicht verfuegbare Module: " + failed.join(", "));
@@ -735,21 +923,67 @@ int main(int argc, char **argv)
         return code;
     }
 
-    // Selbsttest: Fenster oeffnen, 4 Sekunden aufnehmen, Datei pruefen.
-    int code = failed.isEmpty() ? 0 : 1;
+    // Selbsttest: Szenen, Audio-Aufraeumen, Aufnahme (MP4/MKV), Streaming an zwei lokale RTMP-Server.
+    int code = 0;
+    auto check = [&](bool ok, const QString &what) {
+        report << (ok ? "OK     " : "FEHLER ") + what;
+        if (!ok) code = 1;
+    };
     window.show();
-    const QString file = dir + "/test.mp4";
-    if (engine.videoOk) {
-        if (!engine.startRecording(file, 23)) { report << "FEHLER Aufnahme: " + engine.lastError; code = 1; }
-        QTimer::singleShot(4000, &app, [&] { engine.stopRecording(); });
+    check(failed.isEmpty(), "alle Module geladen");
+    check(engine.videoOk, "Video gestartet");
+    check(engine.transition != nullptr, "Uebergang erzeugt");
+
+    const size_t scenesBefore = engine.scenes.size(), audioBefore = engine.audio.size();
+    engine.addScene("Testszene");
+    check(engine.addSource("ffmpeg_source", "Testmedium") != nullptr, "Medienquelle angelegt");
+    check(engine.audio.size() == audioBefore + 1, "Medienquelle erscheint im Mixer");
+    engine.removeScene(engine.current);
+    check(engine.scenes.size() == scenesBefore && engine.audio.size() == audioBefore, "Szene loeschen raeumt Mixer auf");
+    engine.addScene("Bleibt");
+    engine.save();
+    QFile saved(dir + "/scenes.json");
+    check(saved.open(QIODevice::ReadOnly) && saved.readAll().contains("Bleibt"), "Szenen gespeichert");
+
+    auto wait = [](int ms) {
+        QEventLoop loop;
+        QTimer::singleShot(ms, &loop, &QEventLoop::quit);
+        loop.exec();
+    };
+    for (const char *ext : {"mp4", "mkv"}) {
+        const QString file = QDir::tempPath() + "/vanta-test." + ext;
+        QFile::remove(file);
+        check(engine.startRecording(file, 23), QString("Aufnahme %1 gestartet").arg(ext));
+        wait(4000);
+        engine.stopRecording();
+        for (int i = 0; i < 100 && engine.isRecording(); ++i) wait(50);
+        check(!engine.isRecording() && QFileInfo(file).size() > 1000, QString("Aufnahme %1 geschrieben").arg(ext));
     }
-    QTimer::singleShot(8000, &app, &QApplication::quit);
-    app.exec();
-    if (engine.videoOk) {
-        qint64 size = QFileInfo(file).size();
-        report << QString("Testaufnahme: %1 Bytes").arg(size);
-        if (size < 1000) code = 1;
+
+    const int at = app.arguments().indexOf("--stream");
+    if (at > 0 && at + 2 < app.arguments().size()) {
+        const QString key = "geheim-testkey";
+        { QMutexLocker l(&Log::mutex); Log::secrets << key; }
+        QStringList errors;
+        check(engine.startStreams({{"A", app.arguments()[at + 1], key}, {"B", app.arguments()[at + 2], key}}, 1500, errors),
+              "Streaming gestartet " + errors.join(' '));
+        wait(8000);
+        for (auto &t : engine.streams)
+            check(obs_output_active(t.output) && obs_output_get_total_bytes(t.output) > 1000, "Ziel " + t.name + " sendet Daten");
+        engine.stopStreams();
+        for (int i = 0; i < 100 && engine.streaming(); ++i) wait(50);
+        QFile log(dir + "/vanta.log");
+        check(log.open(QIODevice::ReadOnly) && !log.readAll().contains(key.toUtf8()), "Stream-Key nicht im Log");
     }
+
+    // Bildschirmfotos der Oberflaeche (die Vorschauflaeche selbst wird dabei nicht erfasst).
+    auto *nav = window.findChild<QListWidget *>("nav");
+    for (int i = 0; nav && i < nav->count(); ++i) {
+        nav->setCurrentRow(i);
+        wait(300);
+        window.grab().save(QDir::tempPath() + QString("/vanta-ui-%1.png").arg(i));
+    }
+    check(nav && nav->count() == 9, "neun Menues vorhanden");
     window.shutdown();
     report << (code ? "ERGEBNIS: FEHLER" : "ERGEBNIS: OK");
     return finish(code);

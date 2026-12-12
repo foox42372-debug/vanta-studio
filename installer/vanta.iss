@@ -1,7 +1,8 @@
 [Setup]
 AppId={{6B0B8B7A-3E55-4C41-9B7E-5A2C1D9F4E21}
 AppName=VANTA STUDIO
-AppVersion=0.1.0
+AppVersion=0.2.0
+SetupIconFile=..\assets\vanta.ico
 DefaultDirName={autopf}\VANTA STUDIO
 DefaultGroupName=VANTA STUDIO
 ArchitecturesAllowed=x64compatible

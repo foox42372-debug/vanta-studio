@@ -93,6 +93,9 @@ public:
     std::vector<std::unique_ptr<AudioEntry>> audio;
     std::vector<StreamTarget> streams;
     int current = 0;
+    obs_source_t *transition = nullptr;
+    bool fade = true, loading = false;
+    int fadeMs = 300;
     bool videoOk = false;
     QString configDir, lastError;
     obs_output_t *recording = nullptr;
@@ -168,7 +171,14 @@ public:
     {
         if (i < 0 || i >= int(scenes.size())) return;
         current = i;
-        obs_set_output_source(0, obs_scene_get_source(scenes[i].scene));
+        obs_source_t *target = obs_scene_get_source(scenes[i].scene);
+        if (!transition) {
+            transition = obs_source_create_private("fade_transition", "vanta-fade", nullptr);
+            if (transition) obs_set_output_source(0, transition);
+        }
+        if (!transition) obs_set_output_source(0, target);
+        else if (fade && !loading) obs_transition_start(transition, OBS_TRANSITION_MODE_AUTO, uint32_t(fadeMs), target);
+        else obs_transition_set(transition, target);
     }
     void removeScene(int i)
     {
@@ -176,7 +186,7 @@ public:
         obs_scene_t *old = scenes[i].scene;
         scenes.erase(scenes.begin() + i);
         select(qMin(i, int(scenes.size()) - 1));
-        for (obs_sceneitem_t *it : items(old)) obs_sceneitem_remove(it);
+        for (obs_sceneitem_t *it : items(old)) removeItem(it); // entfernt auch Mixer-Eintraege
         obs_source_remove(obs_scene_get_source(old));
         obs_scene_release(old);
     }
@@ -317,6 +327,7 @@ public:
 
     void load()
     {
+        loading = true;
         obs_data_t *root = obs_data_create_from_json_file_safe(u(configDir + "/scenes.json"), "bak");
         if (root) {
             obs_data_array_t *sa = obs_data_get_array(root, "scenes");
@@ -366,6 +377,7 @@ public:
             obs_data_release(root);
             select(cur);
         }
+        loading = false;
         if (scenes.empty()) {
             addScene("Szene 1");
             addDevice("wasapi_output_capture", "Desktop-Audio");
@@ -486,6 +498,8 @@ public:
         releaseRecording();
         for (uint32_t ch = 0; ch < MAX_CHANNELS; ++ch) obs_set_output_source(ch, nullptr);
         audio.clear();
+        obs_source_release(transition);
+        transition = nullptr;
         for (auto &s : scenes) obs_scene_release(s.scene);
         scenes.clear();
         obs_shutdown();

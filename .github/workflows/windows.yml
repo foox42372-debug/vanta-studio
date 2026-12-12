@@ -65,12 +65,38 @@ jobs:
         run: |
           Start-Process out\VantaStudio-Setup.exe -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART" -Wait
           $app = "$env:ProgramFiles\VANTA STUDIO"
-          $p = Start-Process "$app\bin\64bit\VantaStudio.exe" -ArgumentList "--selftest" -PassThru
-          if (-not $p.WaitForExit(120000)) { $p.Kill(); throw "Selbsttest haengt" }
+          choco install ffmpeg -y --no-progress | Out-Null
+          $servers = 19351,19352 | ForEach-Object {
+            Start-Process ffmpeg -ArgumentList "-y -loglevel error -listen 1 -i rtmp://127.0.0.1:$_/live/geheim-testkey -c copy $env:TEMP\rtmp-$_.flv" -PassThru -NoNewWindow
+          }
+          Start-Sleep 3
+          $p = Start-Process "$app\bin\64bit\VantaStudio.exe" -ArgumentList "--selftest --stream rtmp://127.0.0.1:19351/live rtmp://127.0.0.1:19352/live" -PassThru
+          if (-not $p.WaitForExit(180000)) { $p.Kill(); throw "Selbsttest haengt" }
           Get-Content "$env:TEMP\vanta-selftest.txt" -ErrorAction Continue
-          Get-Content "$env:TEMP\vanta-selftest\vanta.log" -Tail 80 -ErrorAction Continue
+          Get-Content "$env:TEMP\vanta-selftest\vanta.log" -Tail 40 -ErrorAction Continue
+          $servers | ForEach-Object { if (-not $_.WaitForExit(20000)) { $_.Kill() } }
           if ($p.ExitCode -ne 0) { throw "Selbsttest fehlgeschlagen: $($p.ExitCode)" }
+          # Unabhaengige Pruefung: jede Datei braucht eine Video- und eine Audiospur
+          foreach ($f in "vanta-test.mp4","vanta-test.mkv","rtmp-19351.flv","rtmp-19352.flv") {
+            $types = (ffprobe -v error -show_entries stream=codec_type -of csv=p=0 "$env:TEMP\$f") -join ","
+            Write-Output "PRUEFUNG $f : $types"
+            if ($types -notmatch "video" -or $types -notmatch "audio") { throw "Spur fehlt in $f" }
+          }
+          Copy-Item "$env:TEMP\vanta-ui-*.png" out
           Start-Process "$app\unins000.exe" -ArgumentList "/VERYSILENT" -Wait
+      - name: Portable ZIP
+        shell: pwsh
+        run: Compress-Archive -Path dist\* -DestinationPath out\VantaStudio-portable.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VantaStudio-Portable
+          path: out/VantaStudio-portable.zip
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: UI-Bilder
+          path: out/vanta-ui-*.png
+          if-no-files-found: ignore
       - uses: actions/upload-artifact@v4
         with:
           name: VantaStudio-Setup
