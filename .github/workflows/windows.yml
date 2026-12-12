@@ -1,15 +1,76 @@
-name: Windows-Kerntests
+name: Windows-Build
 on:
   push:
-  pull_request:
   workflow_dispatch:
 permissions:
   contents: read
+env:
+  OBS_VERSION: "33.0.3"
 jobs:
-  core:
-    runs-on: windows-latest
+  build:
+    runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
-      - run: cmake -B build -A x64
-      - run: cmake --build build --config Release
-      - run: ctest --test-dir build -C Release --output-on-failure
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: "6.8.3"
+          arch: win64_msvc2022_64
+          cache: true
+      - uses: ilammy/msvc-dev-cmd@v1
+      - name: OBS-Quellen und Binaerpaket holen
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git clone --depth 1 -b $env:OBS_VERSION https://github.com/obsproject/obs-studio obs-src
+          gh release download $env:OBS_VERSION -R obsproject/obs-studio -p "OBS-Studio-$($env:OBS_VERSION)-Windows-x64.zip" -O obs.zip
+          Expand-Archive obs.zip obs-bin
+      - name: obs.lib aus obs.dll erzeugen
+        shell: pwsh
+        run: |
+          $names = dumpbin /exports obs-bin\bin\64bit\obs.dll | ForEach-Object { if ($_ -match '^\s+\d+\s+[0-9A-F]+\s+[0-9A-F]{8}\s+(\S+)') { $matches[1] } }
+          if ($names.Count -lt 500) { throw "Zu wenige Exporte: $($names.Count)" }
+          @("LIBRARY obs", "EXPORTS") + $names | Set-Content obs.def
+          lib /def:obs.def /machine:x64 /out:obs.lib
+      - name: Bauen und Kerntests
+        shell: pwsh
+        run: |
+          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DOBS_SOURCE_DIR="$PWD/obs-src" -DOBS_LIB="$PWD/obs.lib"
+          cmake --build build
+          if ($LASTEXITCODE) { exit 1 }
+          ctest --test-dir build --output-on-failure
+      - name: Paket zusammenstellen
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory dist | Out-Null
+          Copy-Item obs-bin\bin, obs-bin\data, obs-bin\obs-plugins dist -Recurse
+          # OBS-Oberflaeche und deren Qt entfernen, eigenes Qt folgt ueber windeployqt
+          Remove-Item dist\bin\64bit\obs64.exe, dist\bin\64bit\Qt6*.dll
+          Get-ChildItem dist\bin\64bit -Directory | Where-Object Name -in platforms,styles,imageformats,iconengines,tls,networkinformation,generic | Remove-Item -Recurse
+          Get-ChildItem dist -Recurse -Filter *.pdb | Remove-Item
+          Copy-Item build\VantaStudio.exe dist\bin\64bit
+          windeployqt --release --no-translations --no-compiler-runtime dist\bin\64bit\VantaStudio.exe
+          Copy-Item LICENSE, THIRD-PARTY.md dist
+          Invoke-WebRequest https://aka.ms/vs/17/release/vc_redist.x64.exe -OutFile vc_redist.x64.exe
+      - name: Installer erzeugen
+        shell: pwsh
+        run: |
+          choco install innosetup -y --no-progress
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" installer\vanta.iss
+          if ($LASTEXITCODE) { exit 1 }
+      - name: Installieren, Selbsttest, Deinstallieren
+        shell: pwsh
+        run: |
+          Start-Process out\VantaStudio-Setup.exe -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART" -Wait
+          $app = "$env:ProgramFiles\VANTA STUDIO"
+          $p = Start-Process "$app\bin\64bit\VantaStudio.exe" -ArgumentList "--selftest" -PassThru
+          if (-not $p.WaitForExit(120000)) { $p.Kill(); throw "Selbsttest haengt" }
+          Get-Content "$env:TEMP\vanta-selftest.txt" -ErrorAction Continue
+          Get-Content "$env:TEMP\vanta-selftest\vanta.log" -Tail 80 -ErrorAction Continue
+          if ($p.ExitCode -ne 0) { throw "Selbsttest fehlgeschlagen: $($p.ExitCode)" }
+          Start-Process "$app\unins000.exe" -ArgumentList "/VERYSILENT" -Wait
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VantaStudio-Setup
+          path: out/VantaStudio-Setup.exe
+          if-no-files-found: error

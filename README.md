@@ -1,12 +1,8 @@
-# VANTA STUDIO - Stand: nur Kernlogik
+# VANTA STUDIO
 
-Dies ist NICHT die fertige App. Keine Oberflaeche, kein Streaming, keine Aufnahme,
-keine Audiogeraete, keine Setup.exe.
+Streaming- und Aufnahme-App fuer Windows 10/11 (x64) mit Qt 6 und eingebettetem libobs.
 
-Vorhanden und unter Linux getestet: Szenen/Quellen, Regler-Kennlinie, Pegelberechnung,
-RTMP-URL-Pruefung, Entfernen des Stream-Keys aus Logzeilen.
+Setup.exe: GitHub -> Actions -> "Windows-Build" -> letzter gruener Lauf -> Artifact "VantaStudio-Setup".
 
-Test: cmake -B build && cmake --build build && ctest --test-dir build
-
-Geplant: Qt 6 + libobs (GPL-2.0-or-later, die App muss dann ebenfalls unter GPL stehen),
-Windows DPAPI fuer Stream-Keys, Installer, Build ueber GitHub Actions (Windows).
+Noch nicht enthalten: Anmeldung bei Twitch/YouTube, Titel und Kategorie. Streaming laeuft per Stream-Key.
+Encoder: x264 (CPU).
